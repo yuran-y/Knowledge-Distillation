@@ -14,22 +14,31 @@ from .utils import MetricLogger, is_main_process
 
 
 def extract_yolo_preds(model_output):
-    """Extract cls and box predictions from YOLOv8 model output.
+    """Extract cls and box predictions from YOLO model output.
 
-    YOLOv8 Detect head stores intermediate tensors during training.
-    The head output is a tuple: (combined_pred, ) where combined_pred
-    is [B, (4*reg_max + nc), num_anchors].
-    We split it into box (distribution) and cls logits.
+    Training mode output: list of [B, no, H, W] tensors (multi-scale raw head outputs).
+    Eval mode output: tuple of ([B, no, A], list_of_scale_tensors).
+    In both cases we produce {'cls': [B, A, nc], 'box': [B, A, box_dim]}.
     """
     if isinstance(model_output, (list, tuple)):
-        pred = model_output[0] if isinstance(model_output[0], torch.Tensor) else model_output
+        first = model_output[0]
+        if isinstance(first, torch.Tensor) and first.dim() == 4:
+            # Training mode: list of [B, C, H, W] — flatten and concat
+            flat = [t.flatten(2) for t in model_output]  # each [B, C, H*W]
+            pred = torch.cat(flat, dim=2)  # [B, C, total_anchors]
+            pred = pred.permute(0, 2, 1)  # [B, A, C]
+        elif isinstance(first, torch.Tensor) and first.dim() == 3:
+            # Eval mode: first element is [B, C, A]
+            pred = first.permute(0, 2, 1)  # [B, A, C]
+        else:
+            return None
+    elif isinstance(model_output, torch.Tensor):
+        if model_output.dim() == 3:
+            pred = model_output.permute(0, 2, 1)
+        else:
+            return None
     else:
-        pred = model_output
-
-    if not isinstance(pred, torch.Tensor):
         return None
-
-    pred = pred.permute(0, 2, 1)  # [B, A, C]
 
     nc = pred.shape[-1] - 64  # 4 * reg_max(16) = 64
     if nc <= 0:
@@ -82,8 +91,11 @@ def train_one_epoch(
     device, epoch, cfg, scaler=None, ema=None, visualizer=None,
     student_hook=None, teacher_hook=None,
 ):
-    student.train()
-    teacher.eval()
+    student.model.train()
+    teacher.model.eval()
+    # Keep Detect head in train mode so it outputs raw logits [B, C, H, W]
+    # instead of post-processed [B, 84, A] — needed for logit distillation.
+    teacher.model.model[-1].train()
     if adaptors is not None:
         adaptors.train()
 
@@ -129,6 +141,13 @@ def train_one_epoch(
                 task_loss = _compute_task_loss(student, batch, device)
 
             with autocast(enabled=False):
+                student_feats = [f.float() for f in student_feats]
+                teacher_feats = [f.float() for f in teacher_feats]
+                if student_preds is not None:
+                    student_preds = {k: v.float() for k, v in student_preds.items()}
+                if teacher_preds is not None:
+                    teacher_preds = {k: v.float() for k, v in teacher_preds.items()}
+                task_loss = task_loss.float()
                 loss_dict = criterion(
                     task_loss, student_feats, teacher_feats,
                     student_preds, teacher_preds,
@@ -212,23 +231,19 @@ def _compute_task_loss(student, batch, device):
     if hasattr(model, "module"):
         model = model.module
 
-    loss_fn = model.loss if hasattr(model, "loss") else None
+    if not hasattr(model, "loss"):
+        return torch.tensor(0.0, device=device, requires_grad=True)
 
-    if loss_fn is not None:
-        batch_data = {}
-        for k, v in batch.items():
-            if isinstance(v, torch.Tensor):
-                batch_data[k] = v.to(device, non_blocking=True)
-            else:
-                batch_data[k] = v
-        try:
-            preds = model(batch_data["img"].float() / 255.0)
-            loss, loss_items = loss_fn(preds, batch_data)
-            return loss
-        except Exception:
-            pass
+    batch_data = {}
+    for k, v in batch.items():
+        if isinstance(v, torch.Tensor):
+            batch_data[k] = v.to(device, non_blocking=True)
+        else:
+            batch_data[k] = v
 
-    return torch.tensor(0.0, device=device, requires_grad=True)
+    preds = model(batch_data["img"].float() / 255.0)
+    loss, loss_items = model.loss(batch_data, preds)
+    return loss.sum()
 
 
 @torch.no_grad()

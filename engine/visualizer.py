@@ -60,7 +60,7 @@ class TBVisualizer:
                     ch = ch * 0
                 slices.append(ch)
             grid = torchvision.utils.make_grid(
-                [s.unsqueeze(0).expand(3, -1, -1) for s in slices],
+                [s.expand(3, -1, -1) for s in slices],
                 nrow=4, normalize=False, padding=2,
             )
             self.writer.add_image(f"{tag}/layer_{i}", grid, step)

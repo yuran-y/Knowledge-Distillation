@@ -24,6 +24,7 @@ import torch
 import yaml
 from torch.cuda.amp import GradScaler
 from ultralytics import YOLO
+from ultralytics.cfg import get_cfg
 from ultralytics.data import build_dataloader, build_yolo_dataset
 from ultralytics.data.utils import check_det_dataset
 
@@ -94,6 +95,14 @@ def main(args):
     student = YOLO(cfg["student_model"])
     student.model.to(device)
     student.model.train()
+    if isinstance(student.model.args, dict):
+        student.model.args = get_cfg(overrides=student.model.args)
+
+    # --- Update model class names from dataset ---
+    data_cfg = cfg.get("data", "data.yaml")
+    data_dict = check_det_dataset(data_cfg)
+    student.model.names = data_dict["names"]
+    teacher.model.names = data_dict["names"]
 
     # --- Feature hooks ---
     distill_cfg = cfg.get("distillation", {})
@@ -133,14 +142,15 @@ def main(args):
     optimizer = build_optimizer(cfg, student.model, adaptors)
 
     # --- Dataset & Dataloader ---
-    data_cfg = cfg.get("data", "data.yaml")
-    data_dict = check_det_dataset(data_cfg)
     batch_size = cfg.get("batch_size", 16)
     num_workers = cfg.get("num_workers", 4)
 
     gs = max(int(student.model.stride.max() if hasattr(student.model, "stride") else 32), 32)
+    overrides = student.overrides if hasattr(student, "overrides") else {}
+    overrides.setdefault("imgsz", img_size)
+    dataset_cfg = get_cfg(overrides=overrides)
     train_dataset = build_yolo_dataset(
-        cfg=student.overrides if hasattr(student, "overrides") else {},
+        cfg=dataset_cfg,
         img_path=data_dict["train"],
         batch=batch_size,
         data=data_dict,
@@ -216,6 +226,7 @@ def main(args):
         torch.save({"model": model_to_eval.state_dict()}, tmp_path)
         test_student = YOLO(cfg["student_model"])
         test_student.model.load_state_dict(model_to_eval.state_dict(), strict=False)
+        test_student.model.names = data_dict["names"]
         metrics = evaluate(test_student, data_cfg, device)
         print(f"Evaluation: {metrics}")
         return
@@ -275,29 +286,38 @@ def main(args):
             save_on_master(state, output_dir / f"epoch_{epoch:04d}.pt")
 
         # --- Evaluate ---
-        model_to_eval = ema.module if ema else model_to_save
-        eval_student = YOLO(cfg["student_model"])
-        eval_student.model.load_state_dict(model_to_eval.state_dict(), strict=False)
-        metrics = evaluate(eval_student, data_cfg, device)
+        eval_freq = cfg.get("eval_freq", 10)
+        if (epoch + 1) % eval_freq == 0 or epoch == epochs - 1:
+            model_to_eval = ema.module if ema else model_to_save
+            eval_student = YOLO(cfg["student_model"])
+            eval_student.model.load_state_dict(model_to_eval.state_dict(), strict=False)
+            eval_student.model.names = data_dict["names"]
+            metrics = evaluate(eval_student, data_cfg, device)
 
-        current_map = metrics.get("mAP50-95", 0)
-        if current_map > best_map:
-            best_map = current_map
-            state["best_map"] = best_map
-            save_on_master(state, output_dir / "best.pt")
+            current_map = metrics.get("mAP50-95", 0)
+            if current_map > best_map:
+                best_map = current_map
+                state["best_map"] = best_map
+                save_on_master(state, output_dir / "best.pt")
 
-        if is_main_process():
-            print(f"\nEpoch {epoch}: mAP50={metrics.get('mAP50', 0):.4f}, "
-                  f"mAP50-95={current_map:.4f}, best={best_map:.4f}")
+            if is_main_process():
+                print(f"\nEpoch {epoch}: mAP50={metrics.get('mAP50', 0):.4f}, "
+                      f"mAP50-95={current_map:.4f}, best={best_map:.4f}")
 
-            if visualizer:
-                visualizer.log_eval_metrics(metrics, epoch)
+                if visualizer:
+                    visualizer.log_eval_metrics(metrics, epoch)
 
-            log_stats = {**{f"train_{k}": v for k, v in train_stats.items()},
-                         **{f"eval_{k}": v for k, v in metrics.items()},
-                         "epoch": epoch}
-            with open(output_dir / "log.txt", "a") as f:
-                f.write(json.dumps(log_stats) + "\n")
+                log_stats = {**{f"train_{k}": v for k, v in train_stats.items()},
+                             **{f"eval_{k}": v for k, v in metrics.items()},
+                             "epoch": epoch}
+                with open(output_dir / "log.txt", "a") as f:
+                    f.write(json.dumps(log_stats) + "\n")
+        else:
+            if is_main_process():
+                log_stats = {**{f"train_{k}": v for k, v in train_stats.items()},
+                             "epoch": epoch}
+                with open(output_dir / "log.txt", "a") as f:
+                    f.write(json.dumps(log_stats) + "\n")
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

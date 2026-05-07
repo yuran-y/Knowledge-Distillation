@@ -1,7 +1,7 @@
 # YOLO Knowledge Distillation Configuration
 
 # ======================== Model ========================
-teacher_model: yolo11l.pt        # large teacher (frozen)
+teacher_model: yolo11x.pt        # large teacher (frozen)
 student_model: yolo11n.pt        # small student (trainable)
 
 # ======================== Data ========================
@@ -52,5 +52,6 @@ checkpoint_freq: 10               # save every N epochs
 print_freq: 50                    # print every N iterations
 
 # ======================== Evaluation ========================
+eval_freq: 10                     # evaluate every N epochs (and always at last epoch)
 eval_conf: 0.001
 eval_iou: 0.7

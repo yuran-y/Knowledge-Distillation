@@ -61,7 +61,7 @@ class LogitDistillLoss(nn.Module):
         teacher_logits = teacher_logits.detach()
         s_log_prob = F.log_softmax(student_logits / self.T, dim=-1)
         t_prob = F.softmax(teacher_logits / self.T, dim=-1)
-        loss = F.kl_div(s_log_prob, t_prob, reduction="batchmean") * (self.T ** 2)
+        loss = F.kl_div(s_log_prob, t_prob, reduction="none").sum(dim=-1).mean() * (self.T ** 2)
         return loss
 
 
