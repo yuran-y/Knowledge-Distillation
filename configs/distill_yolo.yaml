@@ -1,0 +1,56 @@
+# YOLO Knowledge Distillation Configuration
+
+# ======================== Model ========================
+teacher_model: yolo11l.pt        # large teacher (frozen)
+student_model: yolo11n.pt        # small student (trainable)
+
+# ======================== Data ========================
+data: data.yaml                   # ultralytics YOLO TXT format data config
+img_size: 640
+batch_size: 16
+num_workers: 4
+
+# ======================== Distillation ========================
+distillation:
+  feat_weight: 0.01               # feature map L2 distillation weight
+  logit_weight: 1.5               # logit KL divergence weight (like EdgeCrafter DDF)
+  box_weight: 0.5                 # box regression L1 weight
+  temperature: 5.0                # softmax temperature for logit distillation
+  task_weight: 1.0                # standard YOLO task loss weight
+
+  # backbone layer indices to hook for feature distillation
+  # these are indices into model.model (the nn.Sequential)
+  teacher_feat_layers: [4, 6, 9]  # P3, P4, P5 outputs in YOLOv8 backbone
+  student_feat_layers: [4, 6, 9]
+
+# ======================== Training ========================
+epochs: 100
+lr: 0.001
+weight_decay: 0.0001
+momentum: 0.937                   # SGD momentum (unused if optimizer=AdamW)
+optimizer: AdamW                  # SGD or AdamW
+
+warmup_iter: 1000
+flat_epochs: 40                   # flat phase before cosine decay
+lr_gamma: 0.01                    # min_lr = lr * lr_gamma
+
+clip_max_norm: 10.0
+use_amp: true
+
+# ======================== EMA ========================
+use_ema: true
+ema_decay: 0.9999
+ema_warmups: 1000
+
+# ======================== Visualization ========================
+vis_freq: 100                     # log feature maps / predictions every N iterations
+histogram_freq: 5                 # log weight histograms every N epochs
+
+# ======================== Checkpoint ========================
+output_dir: outputs/distill
+checkpoint_freq: 10               # save every N epochs
+print_freq: 50                    # print every N iterations
+
+# ======================== Evaluation ========================
+eval_conf: 0.001
+eval_iou: 0.7
