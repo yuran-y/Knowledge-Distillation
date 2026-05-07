@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import torch
+import torch.nn as nn
 import yaml
 from torch.cuda.amp import GradScaler
 from ultralytics import YOLO
@@ -39,6 +40,22 @@ from engine.visualizer import TBVisualizer
 def load_config(path):
     with open(path, "r") as f:
         return yaml.safe_load(f)
+
+
+def rebuild_detect_head(model, nc):
+    """Rebuild the Detect head's classification branch (cv3) for a new number of classes."""
+    head = model.model[-1]
+    if head.nc == nc:
+        return
+    old_nc = head.nc
+    head.nc = nc
+    head.no = nc + head.reg_max * 4
+    for i in range(head.nl):
+        cv3_seq = head.cv3[i]
+        old_last = cv3_seq[-1]
+        in_ch = old_last.in_channels
+        cv3_seq[-1] = nn.Conv2d(in_ch, nc, kernel_size=1)
+    print(f"  Rebuilt Detect head: nc {old_nc} -> {nc}")
 
 
 def get_feature_channels(model, layer_indices, img_size=640, device="cpu"):
@@ -101,11 +118,29 @@ def main(args):
     # --- Update model class names from dataset ---
     data_cfg = cfg.get("data", "data.yaml")
     data_dict = check_det_dataset(data_cfg)
-    student.model.names = data_dict["names"]
-    teacher.model.names = data_dict["names"]
+    nc = data_dict["nc"]
 
-    # --- Feature hooks ---
+    # Rebuild student head to match dataset nc
+    rebuild_detect_head(student.model, nc)
+    student.model.names = data_dict["names"]
+    student.model.to(device)
+
+    # Determine distillation mode based on teacher_finetuned flag
     distill_cfg = cfg.get("distillation", {})
+    teacher_finetuned = distill_cfg.get("teacher_finetuned", False)
+
+    if teacher_finetuned:
+        rebuild_detect_head(teacher.model, nc)
+        teacher.model.names = data_dict["names"]
+        teacher.model.to(device)
+        for p in teacher.model.model[-1].parameters():
+            p.requires_grad_(False)
+        print("  Teacher finetuned: full distillation (feat + logit + box)")
+    else:
+        teacher.model.names = data_dict["names"]
+        distill_cfg["logit_weight"] = 0
+        distill_cfg["box_weight"] = 0
+        print("  Teacher NOT finetuned: feature-only distillation (logit_weight=0, box_weight=0)")
     t_layers = distill_cfg.get("teacher_feat_layers", [4, 6, 9])
     s_layers = distill_cfg.get("student_feat_layers", [4, 6, 9])
 
@@ -225,6 +260,7 @@ def main(args):
         tmp_path = output_dir / "_tmp_eval.pt"
         torch.save({"model": model_to_eval.state_dict()}, tmp_path)
         test_student = YOLO(cfg["student_model"])
+        rebuild_detect_head(test_student.model, nc)
         test_student.model.load_state_dict(model_to_eval.state_dict(), strict=False)
         test_student.model.names = data_dict["names"]
         metrics = evaluate(test_student, data_cfg, device)
@@ -290,6 +326,7 @@ def main(args):
         if (epoch + 1) % eval_freq == 0 or epoch == epochs - 1:
             model_to_eval = ema.module if ema else model_to_save
             eval_student = YOLO(cfg["student_model"])
+            rebuild_detect_head(eval_student.model, nc)
             eval_student.model.load_state_dict(model_to_eval.state_dict(), strict=False)
             eval_student.model.names = data_dict["names"]
             metrics = evaluate(eval_student, data_cfg, device)

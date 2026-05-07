@@ -138,7 +138,7 @@ def train_one_epoch(
                     student_feats = adaptors(student_feats)
 
                 # Compute task loss from student's built-in loss
-                task_loss = _compute_task_loss(student, batch, device)
+                task_loss = _compute_task_loss(student, s_output, batch, device)
 
             with autocast(enabled=False):
                 student_feats = [f.float() for f in student_feats]
@@ -174,7 +174,7 @@ def train_one_epoch(
             if adaptors is not None and student_feats:
                 student_feats = adaptors(student_feats)
 
-            task_loss = _compute_task_loss(student, batch, device)
+            task_loss = _compute_task_loss(student, s_output, batch, device)
 
             loss_dict = criterion(
                 task_loss, student_feats, teacher_feats,
@@ -225,8 +225,8 @@ def train_one_epoch(
     return {k: v.global_avg for k, v in metric_logger.meters.items()}
 
 
-def _compute_task_loss(student, batch, device):
-    """Compute the standard YOLO detection loss via ultralytics internals."""
+def _compute_task_loss(student, s_output, batch, device):
+    """Compute the standard YOLO detection loss using already-computed predictions."""
     model = student.model
     if hasattr(model, "module"):
         model = model.module
@@ -241,8 +241,7 @@ def _compute_task_loss(student, batch, device):
         else:
             batch_data[k] = v
 
-    preds = model(batch_data["img"].float() / 255.0)
-    loss, loss_items = model.loss(batch_data, preds)
+    loss, loss_items = model.loss(batch_data, s_output)
     return loss.sum()
 
 

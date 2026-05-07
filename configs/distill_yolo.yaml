@@ -12,6 +12,8 @@ num_workers: 4
 
 # ======================== Distillation ========================
 distillation:
+  teacher_finetuned: false          # true: teacher已在目标数据上微调，启用完整蒸馏(feat+logit+box)
+                                    # false: teacher是COCO预训练，仅做特征蒸馏(自动设logit_weight=0, box_weight=0)
   feat_weight: 0.01               # feature map L2 distillation weight
   logit_weight: 1.5               # logit KL divergence weight (like EdgeCrafter DDF)
   box_weight: 0.5                 # box regression L1 weight
